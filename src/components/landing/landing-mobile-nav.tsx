@@ -1,12 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Menu, X, BookOpen, LogIn, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export function LandingMobileNav() {
   const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   return (
     <div className="sm:hidden">
@@ -20,8 +26,8 @@ export function LandingMobileNav() {
         <span className="sr-only">Menu</span>
       </Button>
 
-      {open && (
-        <div className="fixed inset-0 z-50">
+      {open && mounted && createPortal(
+        <div className="fixed inset-0 z-[100]">
           <div
             className="absolute inset-0 bg-black/50 backdrop-blur-md"
             onClick={() => setOpen(false)}
@@ -63,7 +69,8 @@ export function LandingMobileNav() {
               </Link>
             </nav>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
