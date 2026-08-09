@@ -23,10 +23,10 @@ export function LandingMobileNav() {
       {open && (
         <div className="fixed inset-0 z-50">
           <div
-            className="absolute inset-0 bg-black/30 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/50 backdrop-blur-md"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute top-0 right-0 h-full w-64 bg-ivory shadow-xl animate-slide-in-right">
+          <div className="absolute top-0 right-0 h-full w-[75vw] max-w-xs bg-ivory shadow-xl animate-slide-in-right">
             <div className="flex items-center justify-between px-4 py-4 border-b border-border">
               <span className="font-display text-lg text-botanical">Menu</span>
               <button
