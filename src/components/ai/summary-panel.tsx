@@ -77,7 +77,7 @@ export function SummaryPanel() {
       <div className="p-4 text-center">
         <p className="text-sm text-destructive">{error}</p>
         <p className="text-xs text-muted-foreground mt-1">
-          Make sure Ollama is running and the model is available.
+          Please try again in a moment.
         </p>
       </div>
     );
