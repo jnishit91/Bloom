@@ -14,9 +14,17 @@ import "dotenv/config";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@bloom.app";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "bloom-admin-2024";
+// No default admin credentials: a fallback password in a public repo is a
+// public password. The operator must supply their own via .env.
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const ADMIN_NAME = process.env.ADMIN_NAME || "Bloom Admin";
+
+if (!ADMIN_EMAIL) {
+  console.error("❌ Missing ADMIN_EMAIL in .env — there is no default admin account.");
+  console.error("   Set ADMIN_EMAIL and a strong, unique ADMIN_PASSWORD (12+ characters).");
+  process.exit(1);
+}
 
 if (!SUPABASE_URL || !SERVICE_ROLE_KEY) {
   console.error(
@@ -30,52 +38,38 @@ const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
 
-// ── Run SQL migrations ──
+// ── Verify migrations have been applied ──
+// Supabase's REST API cannot execute arbitrary SQL, and this script will
+// not pretend otherwise. Migrations are applied by the operator via the
+// Supabase SQL Editor (or CLI); setup verifies the schema is present —
+// including ai_usage_events, which only exists once the security
+// migration 006 has run — before seeding anything or creating an admin.
 async function runMigrations() {
-  console.log("\n📦 Running migrations...");
-  const migrationsDir = path.join(__dirname, "..", "supabase", "migrations");
-  const files = fs
-    .readdirSync(migrationsDir)
-    .filter((f) => f.endsWith(".sql"))
-    .sort();
-
-  for (const file of files) {
-    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf-8");
-    console.log(`   → ${file}`);
-    const { error } = await supabase.rpc("exec_sql", { sql_text: sql }).maybeSingle();
-    if (error) {
-      // Try direct REST approach if rpc not available
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/exec_sql`, {
-        method: "POST",
-        headers: {
-          apikey: SERVICE_ROLE_KEY!,
-          Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
-          "Content-Type": "application/json",
-          Prefer: "return=minimal",
-        },
-        body: JSON.stringify({ sql_text: sql }),
-      });
-      if (!res.ok) {
-        // Fall back to executing via the SQL endpoint
-        const sqlRes = await fetch(`${SUPABASE_URL}/pg`, {
-          method: "POST",
-          headers: {
-            apikey: SERVICE_ROLE_KEY!,
-            Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ query: sql }),
-        });
-        if (!sqlRes.ok) {
-          console.warn(
-            `   ⚠ Migration ${file} may need manual execution via Supabase SQL Editor`
-          );
-          console.warn(`     Error: ${error.message}`);
-        }
-      }
-    }
+  console.log("\n📦 Verifying database schema...");
+  const requiredTables = [
+    "profiles",
+    "courses",
+    "modules",
+    "lessons",
+    "enrollments",
+    "ai_usage_events",
+  ];
+  const missing: string[] = [];
+  for (const table of requiredTables) {
+    const { error } = await supabase
+      .from(table)
+      .select("id", { count: "exact", head: true })
+      .limit(1);
+    if (error) missing.push(table);
   }
-  console.log("   ✅ Migrations complete");
+  if (missing.length > 0) {
+    throw new Error(
+      `Database schema is missing tables: ${missing.join(", ")}. ` +
+        "Run every file in supabase/migrations/ (001 through 006) in order " +
+        "via the Supabase SQL Editor, then re-run setup."
+    );
+  }
+  console.log("   ✅ Schema present (migrations applied)");
 }
 
 // ── Create admin account ──
@@ -103,6 +97,26 @@ async function createAdmin() {
       );
     console.log("   ✅ Admin role confirmed");
     return existingAdmin.id;
+  }
+
+  const placeholderValues = [
+    "your-strong-password-here",
+    "choose-a-strong-password",
+    "admin@bloom.app",
+    "you@example.com",
+    "your-email@example.com",
+  ];
+  if (
+    !ADMIN_PASSWORD ||
+    ADMIN_PASSWORD.length < 12 ||
+    placeholderValues.includes(ADMIN_PASSWORD) ||
+    placeholderValues.includes(ADMIN_EMAIL!) ||
+    /change[-_ ]?me|placeholder|example\.com|^your[-_]|^a-strong-password/i.test(ADMIN_PASSWORD)
+  ) {
+    console.error(
+      "❌ Refusing to create the admin account: set ADMIN_EMAIL and ADMIN_PASSWORD in .env to your own email and a strong, unique password (12+ characters, not a placeholder from the docs). There is no default."
+    );
+    return null;
   }
 
   const { data, error } = await supabase.auth.admin.createUser({
@@ -728,7 +742,6 @@ async function main() {
   console.log("✅ Setup complete!\n");
   console.log("   Admin login:");
   console.log(`   Email:    ${ADMIN_EMAIL}`);
-  console.log(`   Password: ${ADMIN_PASSWORD}`);
   if (adminId) {
     console.log(`   ID:       ${adminId}`);
   }

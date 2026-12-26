@@ -45,6 +45,8 @@ DROP POLICY IF EXISTS "Users read own profile" ON public.profiles;
 CREATE POLICY "Users read own profile" ON public.profiles
   FOR SELECT USING (id = auth.uid() OR public.is_admin());
 
+-- NOTE: 006 adds a trigger so this update policy cannot be used to
+-- change profiles.role (privilege escalation) or profiles.id.
 DROP POLICY IF EXISTS "Users update own profile" ON public.profiles;
 CREATE POLICY "Users update own profile" ON public.profiles
   FOR UPDATE USING (id = auth.uid())
@@ -133,9 +135,12 @@ DROP POLICY IF EXISTS "Users read own enrollments" ON public.enrollments;
 CREATE POLICY "Users read own enrollments" ON public.enrollments
   FOR SELECT USING (user_id = auth.uid() OR public.is_admin());
 
+-- No user INSERT/UPDATE/DELETE policy on enrolments: a buyer must not be
+-- able to grant themselves status='active'/'manual'. Checkout creates the
+-- pending row server-side with the service role; the payment webhook
+-- activates it. 006 also drops this policy on existing databases and adds
+-- a trigger as defence in depth.
 DROP POLICY IF EXISTS "Users create own enrollments" ON public.enrollments;
-CREATE POLICY "Users create own enrollments" ON public.enrollments
-  FOR INSERT WITH CHECK (user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Admins manage enrollments" ON public.enrollments;
 CREATE POLICY "Admins manage enrollments" ON public.enrollments

@@ -8,11 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { GoogleButton } from "./google-button";
+import { safeRedirectPath } from "@/lib/safe-redirect";
 
 export function SignupForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo = searchParams.get("redirect") || "/home";
+  const redirectTo = safeRedirectPath(searchParams.get("redirect"));
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -20,6 +21,7 @@ export function SignupForm() {
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState("");
 
   function validate(): boolean {
     const newErrors: Record<string, string> = {};
@@ -27,8 +29,8 @@ export function SignupForm() {
     if (!email.trim()) newErrors.email = "We need your email to create your account";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
       newErrors.email = "That doesn't look like a valid email";
-    if (password.length < 6)
-      newErrors.password = "Password should be at least 6 characters";
+    if (password.length < 8)
+      newErrors.password = "Password should be at least 8 characters";
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   }
@@ -39,42 +41,50 @@ export function SignupForm() {
 
     setLoading(true);
     setErrors({});
+    setNotice("");
 
     try {
-      const res = await fetch("/api/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, fullName, phone: phone || undefined }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        if (res.status === 409) {
-          setErrors({ email: data.error });
-        } else {
-          setErrors({ form: data.error || "Something went wrong" });
-        }
-        setLoading(false);
-        return;
-      }
-
-      // Account created and auto-confirmed — sign in immediately
+      // Normal Supabase signup: the email owner must confirm via the link
+      // Supabase sends. This requires "Confirm email" to be enabled in
+      // Supabase Auth settings (see SETUP.md) — without it Supabase returns
+      // a session immediately. There is deliberately no server endpoint
+      // that creates pre-confirmed accounts with the service-role key.
       const supabase = createClient();
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email,
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
         password,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTo)}`,
+          data: {
+            full_name: fullName.trim(),
+            phone: phone.trim() || undefined,
+          },
+        },
       });
 
       setLoading(false);
 
-      if (signInError) {
-        setErrors({ form: "Account created but sign-in failed. Please try logging in." });
+      if (error) {
+        setErrors({
+          form:
+            error.status === 429
+              ? "Too many attempts. Please wait a little and try again."
+              : "We could not create your account. Please check your details and try again.",
+        });
         return;
       }
 
-      router.push(redirectTo);
-      router.refresh();
+      if (data.session) {
+        router.push(redirectTo);
+        router.refresh();
+        return;
+      }
+
+      // No session yet: email confirmation is pending. The same message is
+      // shown whether the address is new or already registered.
+      setNotice(
+        "Almost there — please check your email and tap the confirmation link to finish creating your account.",
+      );
     } catch {
       setLoading(false);
       setErrors({ form: "Network error. Please try again." });
@@ -104,6 +114,11 @@ export function SignupForm() {
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
+        {notice && (
+          <div className="rounded-xl bg-sage/15 px-4 py-3 text-sm text-botanical">
+            {notice}
+          </div>
+        )}
         {errors.form && (
           <div className="rounded-xl bg-destructive/10 px-4 py-3 text-sm text-destructive">
             {errors.form}
@@ -155,7 +170,7 @@ export function SignupForm() {
           <Input
             id="password"
             type="password"
-            placeholder="At least 6 characters"
+            placeholder="At least 8 characters"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             aria-invalid={!!errors.password}

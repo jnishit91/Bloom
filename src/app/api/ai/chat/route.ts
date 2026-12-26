@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import {
   streamChat,
   chatCompletion,
@@ -13,11 +14,20 @@ import {
   type ChatMessage,
 } from "@/lib/ai";
 
+const MAX_MESSAGE_CHARS = 4000;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function quotaLimit(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
 interface RequestBody {
   mode: "chat" | "summarize" | "quiz";
   message?: string;
-  lessonId?: string;
-  conversationId?: string;
+  lessonId?: string | null;
+  conversationId?: string | null;
 }
 
 export async function POST(req: NextRequest) {
@@ -30,18 +40,79 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body: RequestBody = await req.json();
-  const { mode, message, lessonId, conversationId } = body;
+  let body: RequestBody;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  }
+  const { mode, message } = body ?? {};
+  // Clients send null for "none" — treat null as absent.
+  const lessonId = body?.lessonId ?? undefined;
+  const conversationId = body?.conversationId ?? undefined;
 
   if (!mode || !["chat", "summarize", "quiz"].includes(mode)) {
     return NextResponse.json({ error: "Invalid mode" }, { status: 400 });
   }
+  if (lessonId !== undefined && (typeof lessonId !== "string" || !UUID_RE.test(lessonId))) {
+    return NextResponse.json({ error: "Invalid lesson" }, { status: 400 });
+  }
+  if (
+    conversationId !== undefined &&
+    (typeof conversationId !== "string" || !UUID_RE.test(conversationId))
+  ) {
+    return NextResponse.json({ error: "Invalid conversation" }, { status: 400 });
+  }
+  if (mode === "chat") {
+    if (typeof message !== "string" || !message.trim()) {
+      return NextResponse.json({ error: "Message required" }, { status: 400 });
+    }
+    if (message.length > MAX_MESSAGE_CHARS) {
+      return NextResponse.json(
+        { error: `Message is too long (max ${MAX_MESSAGE_CHARS} characters)` },
+        { status: 400 },
+      );
+    }
+  }
+  if ((mode === "quiz" || mode === "summarize") && !lessonId) {
+    return NextResponse.json({ error: "Lesson required" }, { status: 400 });
+  }
 
   if (!isAiAvailable()) {
     return NextResponse.json(
-      { error: "AI is not configured yet. Please set up an AI endpoint (e.g. Ollama) and set AI_BASE_URL." },
-      { status: 503 }
+      { error: "Bloom AI is unavailable right now. Please try again later." },
+      { status: 503 },
     );
+  }
+
+  // Bound AI spend per user (atomic claim in Postgres; see migration 006).
+  // Called after the enrolment gate, before any transcript loading or
+  // upstream AI call. Fails closed if the quota check is unavailable.
+  const userId = user.id;
+  async function claimQuota(): Promise<NextResponse | null> {
+    const { data: claimed, error: quotaError } = await createAdminClient().rpc(
+      "claim_ai_usage",
+      {
+        p_user_id: userId,
+        p_mode: mode,
+        p_hourly_limit: quotaLimit("AI_RATE_LIMIT_PER_HOUR", 30),
+        p_daily_limit: quotaLimit("AI_RATE_LIMIT_PER_DAY", 100),
+      },
+    );
+    if (quotaError) {
+      console.error("AI quota check failed:", quotaError);
+      return NextResponse.json(
+        { error: "Bloom AI is unavailable right now. Please try again later." },
+        { status: 503 },
+      );
+    }
+    if (!claimed) {
+      return NextResponse.json(
+        { error: "You have reached your Bloom AI limit for now. Please try again later." },
+        { status: 429 },
+      );
+    }
+    return null;
   }
 
   try {
@@ -52,7 +123,7 @@ export async function POST(req: NextRequest) {
       // Lesson-scoped AI
       const { data: lesson } = await supabase
         .from("lessons")
-        .select("id, title, description, transcript, module_id")
+        .select("id, title, description, transcript, module_id, is_free_preview")
         .eq("id", lessonId)
         .single();
 
@@ -74,6 +145,23 @@ export async function POST(req: NextRequest) {
             .single()
         : { data: null };
 
+      // Explicit enrolment gate (RLS already hides non-enrolled lessons,
+      // but do not rely on that alone for a paid AI surface).
+      if (!lesson.is_free_preview) {
+        const allowed = course
+          ? await isEnrolledOrAdmin(supabase, user.id, course.id)
+          : false;
+        if (!allowed) {
+          return NextResponse.json(
+            { error: "Enrol in this course to use Bloom AI for this lesson." },
+            { status: 403 },
+          );
+        }
+      }
+
+      const quotaResponse = await claimQuota();
+      if (quotaResponse) return quotaResponse;
+
       systemPrompt = buildLessonSystemPrompt(
         lesson.title,
         module?.title || "Unknown Module",
@@ -90,6 +178,23 @@ export async function POST(req: NextRequest) {
         .in("status", ["active", "manual"]);
 
       const enrolledCourseIds = (enrollments || []).map((e) => e.course_id);
+
+      if (enrolledCourseIds.length === 0) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("role")
+          .eq("id", user.id)
+          .single();
+        if (profile?.role !== "admin") {
+          return NextResponse.json(
+            { error: "Enrol in a course to use Bloom AI." },
+            { status: 403 },
+          );
+        }
+      }
+
+      const quotaResponse = await claimQuota();
+      if (quotaResponse) return quotaResponse;
 
       interface CourseContent {
         title: string;
@@ -159,9 +264,8 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Chat mode ──
-    if (!message?.trim()) {
-      return NextResponse.json({ error: "Message required" }, { status: 400 });
-    }
+
+    const userMessage = message as string;
 
     // Load conversation history if continuing
     let history: ChatMessage[] = [];
@@ -174,7 +278,21 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (conv?.messages && Array.isArray(conv.messages)) {
-        history = conv.messages as ChatMessage[];
+        // Never replay stored "system" (or malformed) messages: history is
+        // user-writable, so only well-formed user/assistant turns survive.
+        history = (conv.messages as unknown[])
+          .filter(
+            (m): m is ChatMessage =>
+              typeof m === "object" &&
+              m !== null &&
+              ((m as ChatMessage).role === "user" ||
+                (m as ChatMessage).role === "assistant") &&
+              typeof (m as ChatMessage).content === "string",
+          )
+          .map((m) => ({
+            role: m.role,
+            content: m.content.slice(0, MAX_MESSAGE_CHARS),
+          }));
       }
     }
 
@@ -183,7 +301,7 @@ export async function POST(req: NextRequest) {
     const messages: ChatMessage[] = [
       { role: "system", content: systemPrompt },
       ...trimmedHistory,
-      { role: "user", content: message },
+      { role: "user", content: userMessage },
     ];
 
     // Stream response and save conversation
@@ -194,15 +312,33 @@ export async function POST(req: NextRequest) {
       conversationId || null,
       messages,
       trimmedHistory,
-      message,
+      userMessage,
       req.signal,
     );
   } catch (err) {
     console.error("AI chat error:", err);
-    const errorMessage =
-      err instanceof Error ? err.message : "Internal server error";
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+    return NextResponse.json(
+      { error: "Bloom AI could not respond. Please try again." },
+      { status: 500 },
+    );
   }
+}
+
+async function isEnrolledOrAdmin(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  courseId: string,
+): Promise<boolean> {
+  const [{ count }, { data: profile }] = await Promise.all([
+    supabase
+      .from("enrollments")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("course_id", courseId)
+      .in("status", ["active", "manual"]),
+    supabase.from("profiles").select("role").eq("id", userId).single(),
+  ]);
+  return (count ?? 0) > 0 || profile?.role === "admin";
 }
 
 async function handleQuiz(
@@ -212,7 +348,7 @@ async function handleQuiz(
   systemPrompt: string,
 ) {
   // Load previously asked questions so we don't repeat
-  let previousQuestions: string[] = [];
+  const previousQuestions: string[] = [];
   if (lessonId) {
     const { data: pastAttempts } = await supabase
       .from("quiz_attempts")
@@ -241,7 +377,7 @@ async function handleQuiz(
   for (let attempt = 0; attempt < 2; attempt++) {
     const raw = await chatCompletion({
       messages,
-      maxTokens: 2000,
+      maxTokens: 1500,
       temperature: 0.6,
     });
 
@@ -365,7 +501,7 @@ async function handleChatStream(
 ) {
   const upstream = await streamChat({
     messages,
-    maxTokens: 3000,
+    maxTokens: 2000,
     temperature: 0.7,
     signal,
   });

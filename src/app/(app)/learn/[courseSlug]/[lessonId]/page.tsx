@@ -10,6 +10,7 @@ import {
   getOrderedLessonIds,
 } from "@/lib/queries";
 import { VideoPlayer } from "@/components/learn/video-player";
+import { resolveVideoUrl } from "@/lib/video-url";
 import { AiBar } from "@/components/learn/ai-bar";
 import { LessonTasks } from "@/components/learn/lesson-tasks";
 import { WorkbookCard } from "@/components/learn/workbook-card";
@@ -60,6 +61,10 @@ export default async function LessonPage({ params }: PageProps) {
       redirect(`/courses/${courseSlug}?access=required`);
     }
   }
+
+  // Private-bucket videos get a short-lived signed URL, minted only
+  // after the enrolment/free-preview check above has passed.
+  const videoUrl = await resolveVideoUrl(lesson.video_url);
 
   // Fetch all data in parallel
   const [curriculum, tasks, resources, progress, orderedLessonIds] =
@@ -112,7 +117,7 @@ export default async function LessonPage({ params }: PageProps) {
 
           {/* Video player */}
           <VideoPlayer
-            videoUrl={lesson.video_url}
+            videoUrl={videoUrl}
             lessonId={lessonId}
             lessonTitle={lesson.title}
             initialPosition={progress?.last_position_seconds || 0}

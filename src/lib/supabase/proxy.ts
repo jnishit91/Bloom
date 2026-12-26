@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { safeRedirectPath } from "@/lib/safe-redirect";
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
@@ -48,7 +49,7 @@ export async function updateSession(request: NextRequest) {
     request.nextUrl.pathname === "/forgot-password";
 
   if (user && isAuthRoute) {
-    const redirect = request.nextUrl.searchParams.get("redirect") || "/home";
+    const redirect = safeRedirectPath(request.nextUrl.searchParams.get("redirect"));
     return NextResponse.redirect(new URL(redirect, request.url));
   }
 
