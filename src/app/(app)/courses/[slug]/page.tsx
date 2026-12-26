@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { Metadata } from "next";
 import { OfferPriceBlock } from "@/components/commerce/offer-price";
+import { resolveVideoUrl } from "@/lib/video-url";
 
 interface PageProps {
   params: Promise<{ slug: string }>;
@@ -53,6 +54,9 @@ export default async function CourseSalesPage({ params }: PageProps) {
     .single();
 
   if (!course) notFound();
+
+  // Trailer may live in the private videos bucket — sign it for playback.
+  const trailerUrl = await resolveVideoUrl(course.trailer_video_url);
 
   // Fetch curriculum
   const { data: modules } = await supabase
@@ -157,9 +161,9 @@ export default async function CourseSalesPage({ params }: PageProps) {
 
             {/* Trailer / Cover */}
             <div className="relative aspect-video rounded-bloom-lg overflow-hidden shadow-bloom-lg bg-black/20">
-              {course.trailer_video_url ? (
+              {trailerUrl ? (
                 <video
-                  src={course.trailer_video_url}
+                  src={trailerUrl}
                   controls
                   className="w-full h-full object-cover"
                   poster={course.cover_image_url || undefined}

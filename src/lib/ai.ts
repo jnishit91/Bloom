@@ -165,7 +165,7 @@ export function repairQuizJson(raw: string): unknown[] | null {
   const arrayStart = cleaned.indexOf("[");
   if (arrayStart === -1) return null;
 
-  let arrayEnd = cleaned.lastIndexOf("]");
+  const arrayEnd = cleaned.lastIndexOf("]");
 
   // If no closing bracket, try to close it
   if (arrayEnd === -1 || arrayEnd <= arrayStart) {

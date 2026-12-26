@@ -59,9 +59,15 @@ This guide walks you through setting up Bloom from scratch. No database experien
 
 **What success looks like:** Your `.env` file has real values (not the placeholder text).
 
+> ⚠️ There is **no default admin email or password** in the code. Use your own email and a strong, unique admin password (12+ characters). If an earlier version of Bloom was ever set up without `ADMIN_PASSWORD` set, change that admin account's password in Supabase immediately — the old fallback was visible in the public repo.
+
 ---
 
-## Step 3: Run the Setup Script
+## Step 3: Apply the Database Migrations, Then Run Setup
+
+First apply the migrations: in the Supabase dashboard → **SQL Editor**, run every file in `supabase/migrations/` in order (001 through 006). The setup script verifies the schema exists — including the security migration 006 — and refuses to seed or create an admin without it. It cannot run SQL for you.
+
+Also required before real users sign up: Supabase → **Authentication → Providers → Email** → enable **Confirm email** and set the minimum password length to 8+. Without "Confirm email", new accounts are usable immediately without proving they own the email address. Do **not** enable CAPTCHA yet — the app does not send captcha tokens, so enabling it would break signup/login.
 
 ```bash
 npm install
@@ -69,8 +75,7 @@ npm run setup
 ```
 
 This script will:
-- Run all database migrations (create tables)
-- Apply security policies (Row Level Security)
+- Verify the migrations (001–006, including Row Level Security) have been applied
 - Seed the demo course ("The Art of Conscious Love" — 20 lessons)
 - Seed 2 "Coming Soon" courses
 - Create your admin account
@@ -82,15 +87,15 @@ This script will:
 
 ---
 
-## Step 4: Run the Database Migrations Manually (if Step 3 had warnings)
+## Step 4: If Setup Says the Schema Is Missing
 
-If the setup script showed warnings about migrations needing manual execution:
+The migrations have not been applied yet:
 
 1. Go to your Supabase dashboard → **SQL Editor**
-2. Open each file in `supabase/migrations/` (001 through 005) in order
+2. Open each file in `supabase/migrations/` (001 through 006 — 006 is the security-hardening migration and is required) in order
 3. Paste the contents into the SQL Editor and click **"Run"**
 
-Do them in order: 001, 002, 003, 004, 005.
+Do them in order: 001, 002, 003, 004, 005, 006.
 
 **What success looks like:** Each migration runs with "Success. No rows returned." and you can see the tables in **Table Editor**.
 
@@ -212,6 +217,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 | `npm run setup` says "Missing SUPABASE keys" | Check your `.env` file has the correct keys from Step 2 |
 | Google sign-in shows "redirect_uri_mismatch" | Check the redirect URI in Google Console matches your Supabase URL exactly |
 | Tables don't appear in Supabase | Run the migrations manually per Step 4 |
+| Signup accounts appear without email confirmation | In Supabase → Authentication → Providers → Email, enable **Confirm email** and set minimum password length to 8+. Do not enable CAPTCHA yet — the app does not send captcha tokens |
 | "Permission denied" errors | Make sure you're using the `service_role` key (not the `anon` key) in `SUPABASE_SERVICE_ROLE_KEY` |
 
 ---
@@ -220,7 +226,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 | Command | What it does |
 |---------|-------------|
-| `npm run setup` | Run migrations, seed data, create admin (safe to run multiple times) |
+| `npm run setup` | Verify migrations, seed data, create admin (safe to run multiple times) |
 | `npm run dev` | Start the development server |
 | `npm run build` | Build for production |
 | `npm run lint` | Run the linter |

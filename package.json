@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "setup": "tsx scripts/setup.ts",
-    "simulate:webhook": "tsx scripts/simulate-webhook.ts"
+    "simulate:webhook": "tsx scripts/simulate-webhook.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "secure:videos": "tsx scripts/make-videos-private.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

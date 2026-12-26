@@ -33,7 +33,6 @@ export interface LessonRow {
   id: string;
   title: string;
   description: string | null;
-  video_url: string | null;
   duration_minutes: number;
   sort_order: number;
   is_free_preview: boolean;
@@ -227,7 +226,7 @@ export async function getCurriculumWithProgress(
   const moduleIds = modules.map((m) => m.id);
   const { data: lessons } = await supabase
     .from("lessons")
-    .select("id, title, description, video_url, duration_minutes, sort_order, is_free_preview, module_id")
+    .select("id, title, description, duration_minutes, sort_order, is_free_preview, module_id")
     .in("module_id", moduleIds)
     .order("sort_order");
 

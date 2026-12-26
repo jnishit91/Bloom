@@ -1,8 +1,11 @@
 /**
- * Upload test videos to Supabase Storage using TUS resumable uploads,
- * then update lesson video URLs.
+ * Upload test videos to the PRIVATE Supabase Storage "videos" bucket using
+ * TUS resumable uploads, then point the first two lessons at them.
+ * Lessons store a `supabase://videos/<path>` reference; the app mints a
+ * short-lived signed URL only after the enrolment check passes.
  *
- * Usage: npx tsx scripts/upload-videos.ts
+ * Usage: VIDEO_1_PATH=/path/to/one.mp4 VIDEO_2_PATH=/path/to/two.mp4 \
+ *          npx tsx scripts/upload-videos.ts
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -10,10 +13,10 @@ import * as fs from "fs";
 import * as path from "path";
 import * as tus from "tus-js-client";
 import "dotenv/config";
+import { randomUUID } from "crypto";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 if (!SUPABASE_URL || !SERVICE_ROLE_KEY) {
   console.error("❌ Missing SUPABASE_URL or SERVICE_ROLE_KEY in .env");
@@ -27,40 +30,53 @@ const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
 const BUCKET = "videos";
 const PROJECT_REF = SUPABASE_URL.replace("https://", "").replace(".supabase.co", "");
 
-const VIDEOS = [
-  {
-    localPath: "/Users/apple/Desktop/Nishit Personal/123aa184-0e4b-4ae6-9147-acdfcd45444a.MP4",
-    storagePath: "lessons/lesson-1.mp4",
-  },
-  {
-    localPath: "/Users/apple/Desktop/Nishit Personal/GMT20251209-153949_Recording_640x360.mp4",
-    storagePath: "lessons/lesson-2.mp4",
-  },
-];
+const VIDEOS = [process.env.VIDEO_1_PATH, process.env.VIDEO_2_PATH]
+  .filter((localPath): localPath is string => Boolean(localPath))
+  .map((localPath) => ({
+    localPath,
+    // Unguessable object names as defence in depth (bucket is private).
+    storagePath: `lessons/${randomUUID()}${path.extname(localPath).toLowerCase() || ".mp4"}`,
+  }));
+
+if (VIDEOS.length === 0) {
+  console.error("❌ Set VIDEO_1_PATH (and optionally VIDEO_2_PATH) to local video files.");
+  process.exit(1);
+}
 
 async function ensureBucket() {
   console.log("📦 Ensuring storage bucket exists...");
 
   const { data: buckets } = await supabase.storage.listBuckets();
-  const exists = buckets?.some((b) => b.name === BUCKET);
+  const existing = buckets?.find((b) => b.name === BUCKET);
 
-  if (!exists) {
+  if (!existing) {
     const { error } = await supabase.storage.createBucket(BUCKET, {
-      public: true,
+      public: false,
       allowedMimeTypes: ["video/mp4", "video/quicktime", "video/webm"],
     });
     if (error) {
       console.error(`   ❌ Failed to create bucket: ${error.message}`);
       process.exit(1);
     }
-    console.log(`   ✅ Created public bucket "${BUCKET}"`);
+    console.log(`   ✅ Created private bucket "${BUCKET}"`);
+  } else if (existing.public) {
+    // Paid videos must not be world-readable. Deploy the signed-URL app
+    // code first, then this flips the bucket private.
+    const { error } = await supabase.storage.updateBucket(BUCKET, {
+      public: false,
+    });
+    if (error) {
+      console.error(`   ❌ Failed to make bucket private: ${error.message}`);
+      process.exit(1);
+    }
+    console.log(`   ✅ Bucket "${BUCKET}" is now private`);
   } else {
-    console.log(`   ℹ Bucket "${BUCKET}" already exists`);
+    console.log(`   ℹ Bucket "${BUCKET}" already exists and is private`);
   }
 }
 
 function uploadWithTus(localPath: string, storagePath: string): Promise<string | null> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const fileName = path.basename(localPath);
     const fileSize = fs.statSync(localPath).size;
     const sizeMB = (fileSize / (1024 * 1024)).toFixed(1);
@@ -93,12 +109,9 @@ function uploadWithTus(localPath: string, storagePath: string): Promise<string |
         process.stdout.write(`\r   ⏳ ${pct}% (${(bytesUploaded / (1024 * 1024)).toFixed(0)}/${(bytesTotal / (1024 * 1024)).toFixed(0)} MB)`);
       },
       onSuccess() {
-        const { data: urlData } = supabase.storage
-          .from(BUCKET)
-          .getPublicUrl(storagePath);
-
-        console.log(`\n   ✅ Uploaded → ${urlData.publicUrl}`);
-        resolve(urlData.publicUrl);
+        const reference = `supabase://${BUCKET}/${storagePath}`;
+        console.log(`\n   ✅ Uploaded → ${reference}`);
+        resolve(reference);
       },
     });
 
